@@ -101,7 +101,7 @@ python u485_module_ota.py --port COM7 --addr 5 --image PH_EC_v0.43_0x002B.bin
 ```
 
 - `--addr` is the module's slave address, `--baud` the rate it is running at (default 9600). Stop every other master on the line first (close Modbus Poll).
-- At 9600 baud the transfer takes about 2 minutes. Keep power and cable in place until the script prints the new version.
+- At 9600 baud the transfer takes about 1 minute. Keep power and cable in place until the script prints the new version.
 - **The update cannot leave the module without firmware.** The image goes to a spare flash bank while the running firmware keeps working; the module checks a CRC-32 over the whole image and only then switches banks and restarts. If the transfer is interrupted or the check fails, nothing is switched: run the script again. A new firmware that does not answer on the bus for three restarts is rolled back automatically.
 - **Configuration and calibration are kept.** They are stored outside the firmware image. Settings introduced by a newer firmware start at their factory defaults.
 - A module on the i757 backplane is updated the same way after moving it to an EX-BUS board, or from the controller with `mota_push`.
