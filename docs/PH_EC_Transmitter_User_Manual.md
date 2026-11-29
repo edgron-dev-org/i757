@@ -97,7 +97,7 @@ A module can be updated in place over the same RS-485 line used for Modbus, with
 
 ```
 python u485_module_ota.py --port COM7 --addr 5 --info                        # identity only
-python u485_module_ota.py --port COM7 --addr 5 --image PH_EC_v0.42_0x002A.bin
+python u485_module_ota.py --port COM7 --addr 5 --image PH_EC_v0.43_0x002B.bin
 ```
 
 - `--addr` is the module's slave address, `--baud` the rate it is running at (default 9600). Stop every other master on the line first (close Modbus Poll).
@@ -178,7 +178,7 @@ Procedure: unplug the electrode, short the BNC centre to its shield (a shorting 
 
 With two combination pH electrodes in the same liquid the transmitter ties both references to its reference potential (0x0230 bit 2 = 1, factory default). Lifting or removing either electrode moves the other by about 0.04 pH at that instant (the mutual loading of the two reference junctions disappears) and it then stays steady at the normal 2 s update rate. **Calibrate with both electrodes in the liquid** so that this loading offset is absorbed by the calibration. Both electrodes **must sit in the same liquid**: with one in a buffer and the other still in the tank, the two liquids are coupled through the shared reference node and the reading is off (0.2 pH measured), so move both electrodes together when calibrating. **Leave the temperature probes in the tank, not in the buffer cup**: with a shared compensation source (TSRC mean) the cup temperature replaces the tank temperature and EC is compensated with the wrong value (a 0.5–0.6 °C cup/tank difference measured as ±1.5 % on EC); the pH-side cost of leaving them in the tank is below 0.005 pH. With a single electrode simply leave the other channel unconnected.
 
-### 6.3quater Channel Selection and Measurement Cycle (firmware ≥ v0.42)
+### 6.3quater Channel Selection and Measurement Cycle (firmware ≥ v0.43)
 
 The module is designed to measure 2 pH + 2 EC at the same time, and the four channels share one isolated front end in turn: in each cycle (2 seconds) pH is measured first, then EC1, then EC2. For the roughly 0.2 seconds of EC measurement the pH reference is disconnected; it is then reconnected and given 1 second to settle before pH samples are taken. A channel you do not use can be switched off, and both the time it takes and the reference disconnection go away with it.
 
@@ -187,14 +187,17 @@ The module is designed to measure 2 pH + 2 EC at the same time, and the four cha
 | 0x0239 | CH_USE | Channels in use, bitmap: bit0 = pH1, bit1 = pH2, bit2 = EC1, bit3 = EC2; 1 = in use (factory 0x000F, all four) |
 | 0x023A | EC_AUTO | 1 = skip an EC channel automatically while its probe is not connected or not in liquid (factory default); 0 = measure it every cycle |
 | 0x023B | REF_HOLD | 1 = the pH reference stays connected during EC measurement; 0 = disconnected (factory default). **Only for installations where the pH and EC probes are not in the same vessel** |
-| 0x023C | Status (read-only) | bit0 / bit1 = EC1 / EC2 currently skipped automatically (meaningful while EC_AUTO = 1); bit4 = the module is running the 1-second cycle |
+| 0x023C | Status (read-only) | bit0 / bit1 = EC1 / EC2 currently skipped automatically; bit4 = the module is running the fast cycle |
+| 0x023D | CYCLE_MS | Length of the fast cycle in milliseconds, 100 to 1000 (factory 1000). Used whenever the pH reference stays connected: pH only, or REF_HOLD = 1 |
+| 0x023E | Cycle running (read-only) | Length of the cycle the module is running now, in milliseconds (2000 in the factory mode) |
 
 The output smoothing time constant (section 6.5) does not change with the cycle and stays at its 2-second default; for a faster response lower SM_TAU on the channel concerned.
 
 - **A channel switched off** outputs 0x7FFF, raises no fault, and its front-panel LED stays dark. An EC channel switched off takes no measurement time.
-- **pH only (CH_USE = 0x0003, or 0x0001 / 0x0002 for a single electrode)**: the pH reference stays connected all the time, **the measurement cycle shortens to 1 second**, and samples are averaged over the whole cycle. Use this setting for pH-only applications.
+- **pH only (CH_USE = 0x0003, or 0x0001 / 0x0002 for a single electrode)**: the pH reference stays connected all the time, **the measurement cycle shortens to CYCLE_MS (1 second by default)**, and samples are averaged over the whole cycle. Use this setting for pH-only applications.
+- **CYCLE_MS**: how often a new value is published in the fast cycle. The pH converter delivers 10 conversions per second, and one cycle publishes the average of the conversions that arrived in it: 1000 ms averages about 9, 500 ms about 4, 100 ms publishes every single conversion (a cycle in which none arrived repeats the previous value). A shorter cycle follows the liquid faster and shows more noise. With EC channels in use under REF_HOLD the two EC measurements need their time, so the cycle runs no shorter than 300 ms; 0x023E shows what is running. The fault delay FAULT_N (section 6.6) counts cycles, so it shortens with the cycle. The output smoothing of section 6.5 still applies on top: for the fastest response also lower SM_TAU, or switch the smoothing off, on the channels concerned.
 - **EC_AUTO**: when an EC channel is in use but its probe reads open (not wired, or hanging in air) for about 12 seconds, that channel's measurement is skipped and retried every 10 seconds; once the probe is back in liquid it recovers within 10 seconds. While skipped, the channel keeps outputting 0x7FFF and reporting its fault. Pure water below the range floor (about 25 µS/cm) also reads as open.
-- **REF_HOLD**: when the pH probes and the EC probes sit in separate flow cells or vessels, connected only by the liquid in the pipework, set 1: the pH reference is no longer disconnected, pH does not wait 1 second to settle in every cycle, all four channels are still measured (EC then reads a few percent low, depending on how strongly the two vessels are connected by the liquid), and **the measurement cycle shortens to 1 second** (about 0.8 s of pH sampling, then about 0.1 s each for EC1 and EC2). **With pH and EC probes in the same vessel it must stay 0**, otherwise EC reads about 25 % low (excitation current is diverted through the pH reference; measured).
+- **REF_HOLD**: when the pH probes and the EC probes sit in separate flow cells or vessels, connected only by the liquid in the pipework, set 1: the pH reference is no longer disconnected, pH does not wait 1 second to settle in every cycle, all four channels are still measured (EC then reads a few percent low, depending on how strongly the two vessels are connected by the liquid), and **the measurement cycle shortens to CYCLE_MS** (1 second by default: about 0.9 s of pH sampling, then 0.05 s each for EC1 and EC2). **With pH and EC probes in the same vessel it must stay 0**, otherwise EC reads about 25 % low (excitation current is diverted through the pH reference; measured).
 - **How much EC reads low with REF_HOLD depends on how well the two liquids are connected**, not on whether there are two vessels. Measured: liquid path interrupted, 0; a thin stream between the vessels, 1 to 5 %; one vessel standing in the other's liquid, 27 % (the same as one vessel). A long thin tube between the flow cells keeps it small; a short wide pipe, or a metal part touching both liquids, does not. **Calibrate EC with REF_HOLD set the way it will run**, and calibrate again after the pipework between the cells is changed. To see the cost on your installation, read EC with REF_HOLD at 0 and at 1.
 - All four registers take effect when written; write 0x0200 = 0xA55A to persist.
 
