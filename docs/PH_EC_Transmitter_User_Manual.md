@@ -93,16 +93,16 @@ Baud-rate code table (shared by both registers):
 
 ### 4.4 Firmware Update over RS-485
 
-A module can be updated in place over the same RS-485 line used for Modbus, with a PC and a USB-RS485 adapter. The tool is `tools/u485_module_ota.py` in the SDK (Python 3.8+, `pip install pyserial`).
+A module can be updated in place over the same RS-485 line used for Modbus, with a Windows PC and a USB-RS485 adapter. The tool is `u485_module_ota.exe`, supplied together with the firmware image; it runs on its own and needs nothing installed. Run it from a command prompt in the folder that holds both files.
 
 ```
-python u485_module_ota.py --port COM7 --addr 5 --info                        # identity only
-python u485_module_ota.py --port COM7 --addr 5 --image PH_EC_v0.43_0x002B.bin
+u485_module_ota.exe --port COM7 --addr 5 --info                        # identity only, changes nothing
+u485_module_ota.exe --port COM7 --addr 5 --image PH_EC_v0.43_0x002B.bin
 ```
 
 - `--addr` is the module's slave address, `--baud` the rate it is running at (default 9600). Stop every other master on the line first (close Modbus Poll).
-- At 9600 baud the transfer takes about 1 minute. Keep power and cable in place until the script prints the new version.
-- **The update cannot leave the module without firmware.** The image goes to a spare flash bank while the running firmware keeps working; the module checks a CRC-32 over the whole image and only then switches banks and restarts. If the transfer is interrupted or the check fails, nothing is switched: run the script again. A new firmware that does not answer on the bus for three restarts is rolled back automatically.
+- At 9600 baud the transfer takes about 1 minute. Keep power and cable in place until the tool prints the new version.
+- **The update cannot leave the module without firmware.** The image goes to a spare flash bank while the running firmware keeps working; the module checks a CRC-32 over the whole image and only then switches banks and restarts. If the transfer is interrupted or the check fails, nothing is switched: run the tool again. A new firmware that does not answer on the bus for three restarts is rolled back automatically.
 - **Configuration and calibration are kept.** They are stored outside the firmware image. Settings introduced by a newer firmware start at their factory defaults.
 - A module on the i757 backplane is updated the same way after moving it to an EX-BUS board, or from the controller with `mota_push`.
 
