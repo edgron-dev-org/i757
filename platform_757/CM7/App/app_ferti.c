@@ -1568,6 +1568,12 @@ static int32_t local_sod(const ferti_sys_t *s, uint16_t *day)
   return (int32_t)(loc % 86400);
 }
 
+/* start of slot k of n, seconds of the local day: slot 0 at w0, slot n-1 exactly at w1 */
+static int32_t irr_slot_t(int32_t w0, int32_t w1, uint8_t k, uint8_t n)
+{
+  return (n > 1U) ? (w0 + (int32_t)(((int64_t)(w1 - w0) * k) / (int32_t)(n - 1U))) : w0;
+}
+
 static void irr_start(ferti_sys_t *s, uint32_t sec, const char *why)
 {
   if (!pin_ok(s->b->irr) || s->irr_on || (sec == 0U)) { return; }
@@ -1623,9 +1629,15 @@ static void irr_sched(ferti_sys_t *s)
     { if (!irr_water_unsafe(s)) { irr_start(s, p->irr_s, "moisture-low"); } }
     return;
   }
-  {                                       /* schedule: irr_per_day events spread over [start_h, end_h) */
+  {
+    /* Schedule: irr_per_day events, the FIRST at start_h and the LAST at end_h, the rest evenly in
+     * between (one event a day runs at start_h). Until 2026-11-29 the events were spread over
+     * [start_h, end_h) and the last one ran a whole interval before end_h - "8..18, 8 a day"
+     * stopped at 16:45, and the owner, reading 18 as the last watering, could not see why. The
+     * window means what it says now. end_h = 24 is taken as 23:59. */
     uint16_t day; int32_t sod = local_sod(s, &day);
     int32_t  w0 = (int32_t)p->irr_start_h * 3600, w1 = (int32_t)p->irr_end_h * 3600, iv;
+    if (w1 > 86340) { w1 = 86340; }
     if ((sod < 0) && (p->irr_per_day != 0U) && (w1 > w0))
     {
       /* a schedule with no clock never fires, and used to say nothing: alarm after 10 min */
@@ -1637,7 +1649,7 @@ static void irr_sched(ferti_sys_t *s)
     s->noclk_ms = 0U;
     if (s->noclk_alarmed) { s->noclk_alarmed = 0U; tank_alarm(s, TAL_CLOCK, 0U, NULL); ev(s, "SYSTEM", "%s clock back -> irrigation schedule running", s->tag); }
     if ((sod < 0) || (p->irr_per_day == 0U) || (w1 <= w0)) { return; }
-    iv = (w1 - w0) / (int32_t)p->irr_per_day;
+    iv = (p->irr_per_day > 1U) ? ((w1 - w0) / (int32_t)(p->irr_per_day - 1U)) : 3600;   /* 1 a day: a 1 h slot at start_h */
     if (day != s->irr_day)
     {
       /* New local day, or first pass after a reset / learn reload. Start from the irrigation
@@ -1653,13 +1665,13 @@ static void irr_sched(ferti_sys_t *s)
         {
           int32_t lsod = (int32_t)(ll % 86400);
           for (uint8_t k = 0; k < p->irr_per_day; k++)
-          { if (w0 + iv * (int32_t)k <= lsod) { s->irr_slot_done |= (1UL << k); } }
+          { if (irr_slot_t(w0, w1, k, p->irr_per_day) <= lsod) { s->irr_slot_done |= (1UL << k); } }
         }
       }
     }
     for (uint8_t k = 0; k < p->irr_per_day; k++)
     {
-      int32_t t = w0 + iv * (int32_t)k;
+      int32_t t = irr_slot_t(w0, w1, k, p->irr_per_day);
       if ((sod >= t) && (sod < t + iv) && !(s->irr_slot_done & (1UL << k)))
       {
         char why[24]; snprintf(why, sizeof why, "slot %u/%u", (unsigned)(k + 1U), (unsigned)p->irr_per_day);
@@ -2259,11 +2271,11 @@ static int ferti_cmd_body(ferti_sys_t *s, const char *a, const char *src, char *
       irr_start(s, (uint32_t)v, "manual");
     }
     else if (strcmp(t2, "stop") == 0) { irr_stop(s); evs("ACTION", src, "%s irrigation stop", tag); }
-    else if (strcmp(t2, "win") == 0)         /* `irr win <start_h> <end_h>` */
+    else if (strcmp(t2, "win") == 0)         /* `irr win <first_h> <last_h>`: hours of the first and the last irrigation */
     {
-      if ((v > 23UL) || (v2 > 24UL) || (v2 <= v)) { snprintf(out, cap, "dose irr win <start 0..23> <end 1..24>"); return 1; }
+      if ((v > 23UL) || (v2 > 24UL) || (v2 <= v)) { snprintf(out, cap, "dose irr win <first 0..23 h> <last 1..24 h>: first and last irrigation of the day"); return 1; }
       p->irr_start_h = (uint8_t)v; p->irr_end_h = (uint8_t)v2; cfg_save(s);
-      evs("CONFIG", src, "%s irr window %lu..%luh", tag, v, v2);
+      evs("CONFIG", src, "%s irr first %lu:00 last %lu:00", tag, v, v2);
     }
     else if (strcmp(t2, "moist") == 0)       /* `irr moist <on x10%> <off x10%>` -> moisture closed loop; `irr sched` back */
     {
@@ -2275,7 +2287,7 @@ static int ferti_cmd_body(ferti_sys_t *s, const char *a, const char *src, char *
     else                                     /* `irr <per day> <s>` */
     {
       unsigned long n = (nt >= 3) ? strtoul(t2, 0, 10) : 0UL;
-      if ((nt < 3) || (n > 24UL) || (v < 1UL) || (v > 3600UL)) { snprintf(out, cap, "dose irr <0..24 per day> <1..3600 s> | now <s> | stop | win <h> <h> | moist <on> <off> | sched"); return 1; }
+      if ((nt < 3) || (n > 24UL) || (v < 1UL) || (v > 3600UL)) { snprintf(out, cap, "dose irr <0..24 per day> <1..3600 s> | now <s> | stop | win <first h> <last h> | moist <on> <off> | sched"); return 1; }
       p->irr_per_day = (uint8_t)n; p->irr_s = (uint16_t)v; cfg_save(s);
       evs("CONFIG", src, "%s irr %lu/day x %lus", tag, n, v);
     }

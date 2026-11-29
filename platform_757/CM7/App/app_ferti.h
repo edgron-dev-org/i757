@@ -115,7 +115,7 @@ typedef struct {
   uint16_t stir_s;                   /* stir after dosing */
   uint8_t  verify_rounds;            /* mix cycles to wait for EC/pH in band before giving up */
   uint8_t  irr_per_day; uint16_t irr_s;   /* timed irrigation: events per day, seconds each */
-  uint8_t  irr_start_h, irr_end_h;   /* irrigation window, local hours */
+  uint8_t  irr_start_h, irr_end_h;   /* local hours of the first and the last scheduled irrigation of the day */
   uint8_t  irr_src;                  /* 0 schedule, 1 moisture closed loop */
   uint16_t irr_on_pct, irr_off_pct;  /* moisture thresholds x10 % */
   uint16_t runoff_wait_s;            /* after irrigation: sample runoff / declare "no runoff" */
