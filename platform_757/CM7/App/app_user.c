@@ -27,6 +27,7 @@
 #include "app_flowmon.h"       /* per-gutter feed-flow monitor / blocked-line alarm */
 #include "app_dose.h"          /* nutrient/pH dosing pumps (relay coils 0..2) */
 #include "app_aer.h"           /* reservoir aeration: air pump on relay coil 8, by water temperature */
+#include "app_cfg.h"           /* APP_ENABLE_CAM */
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -722,6 +723,13 @@ void app_user_init(void)
    * in auto, so a reset re-derives the pump state instead of leaving it silently off.
    * "aer" on CLI/cloud to set the temperature or override. */
   app_aer_init();
+
+#if APP_ENABLE_CAM
+  /* pan/tilt camera pointing (app_cam.c): aims an ONVIF camera on the LAN at stored presets on a
+   * daily schedule; each arrival is journalled as `cam at <n> <label>`. Idle until `cam host`
+   * is set. "cam" on CLI/cloud to configure or move it. */
+  { extern void app_cam_init(void); app_cam_init(); }
+#endif
 
   /* For one-off / aperiodic access (setup, diagnostics, OTA) the blocking app_mb_read/write_*
    * helpers in app_platform.h are still the right tool — the process image is for cyclic I/O. */

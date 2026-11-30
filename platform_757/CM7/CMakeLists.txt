@@ -105,6 +105,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/app_ferti.c                               # fertigation systems: EC/pH dosing + batch hydraulics, one instance per reservoir (2026-10-26; was app_dose.c)
     App/app_flowmon.c                             # per-gutter feed-flow monitor: blocked-line alarm + buzzer + cloud event (2026-09-04)
     App/app_aer.c                                 # reservoir aeration: air pump on relay coil 8 switched on water temperature (2026-09-08)
+    App/app_cam.c                                 # pan/tilt camera pointing: schedule + `cam` command (APP_ENABLE_CAM, 2026-11-30)
+    App/cam_proto.c                               # ONVIF / HTTP-Digest request builders and reply readers for app_cam (host-testable)
     App/app_ffunicode.c                           # FatFs LFN unicode hooks, ASCII-only shim (_USE_LFN=1)
     ${CMAKE_CURRENT_SOURCE_DIR}/../../modbus/modbus_core.c
     App/littlefs/lfs.c

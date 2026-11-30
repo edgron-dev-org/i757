@@ -29,6 +29,14 @@
 #define MBEDTLS_CIPHER_C
 #define MBEDTLS_MD_C
 #define MBEDTLS_SHA256_C
+/* SHA-1 and MD5 are here for app_cam only (ONVIF WS-Security digest, HTTP Digest); TLS does not
+ * gain them: this build is TLS 1.2 only and mbedTLS keeps SHA-1 out of its default handshake
+ * and certificate profiles unless the ALLOW_SHA1 options are set (they are not). */
+#include "app_cfg.h"
+#if APP_ENABLE_CAM
+#define MBEDTLS_SHA1_C
+#define MBEDTLS_MD5_C
+#endif
 
 /* Elliptic curve */
 #define MBEDTLS_BIGNUM_C

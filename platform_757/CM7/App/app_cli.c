@@ -186,6 +186,9 @@ static void cli_exec(char *line)
   { extern int app_aer_cli(char *l); if (app_aer_cli(line)) { return; } }         /* aer: reservoir air pump by water temperature (app_aer.c) */
   { extern int app_dose_cli(char *l); if (app_dose_cli(line)) { return; } }       /* dose: nutrient/pH pumps (app_dose.c) */
   { extern int app_flowmon_cli(char *l); if (app_flowmon_cli(line)) { return; } } /* flow: gutter feed-flow monitor / alarm (app_flowmon.c) */
+#if APP_ENABLE_CAM
+  { extern int app_cam_cli(char *l); if (app_cam_cli(line)) { return; } }         /* cam: pan/tilt camera pointing (app_cam.c) */
+#endif
   { extern int app_pulse_cli(char *l); if (app_pulse_cli(line)) { return; } }     /* pulse/hsdi: bench reset-reproduction (app_user.c) */
   { extern int app_sec_cli(char *l); if (app_sec_cli(line)) { return; } }       /* sec (first test of the two security chips) */
   { extern int app_identity_cli(char *l); if (app_identity_cli(line)) { return; } } /* id/id-pub/id-cert (identity partition, production jig) */

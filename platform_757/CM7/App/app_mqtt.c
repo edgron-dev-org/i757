@@ -277,7 +277,11 @@ static void mqtt_incoming_data_cb(void *arg, const u8_t *data, u16_t len, u8_t f
           (strncmp(s_cmd_buf, "vent", 4) == 0) || (strncmp(s_cmd_buf, "netcfg", 6) == 0) ||
           (strncmp(s_cmd_buf, "dose", 4) == 0) || (strncmp(s_cmd_buf, "pulse", 5) == 0) ||
           (strncmp(s_cmd_buf, "hsdi ", 5) == 0) || (strncmp(s_cmd_buf, "flow", 4) == 0) ||
-          (strncmp(s_cmd_buf, "aer", 3) == 0) || (strncmp(s_cmd_buf, "peek", 4) == 0))
+          (strncmp(s_cmd_buf, "aer", 3) == 0) || (strncmp(s_cmd_buf, "peek", 4) == 0)
+#if APP_ENABLE_CAM
+          || (strncmp(s_cmd_buf, "cam", 3) == 0)
+#endif
+          )
       {
         extern volatile uint8_t s_mbreg_pend;
         extern char s_mbreg_cmd[160];
@@ -1004,6 +1008,13 @@ void mqtt_app_task(void)
         extern int app_dose_cmd(const char *line, const char *src, char *out, uint16_t cap);
         (void)app_dose_cmd(s_mbreg_cmd, "cloud", s_mbreg_result, sizeof(s_mbreg_result));
       }
+#if APP_ENABLE_CAM
+      else if (strncmp(s_mbreg_cmd, "cam", 3) == 0)
+      {
+        extern int app_cam_cmd(const char *line, const char *src, char *out, uint16_t cap);
+        (void)app_cam_cmd(s_mbreg_cmd, "cloud", s_mbreg_result, sizeof(s_mbreg_result));
+      }
+#endif
       else if (strncmp(s_mbreg_cmd, "flow", 4) == 0)
       {
         extern int app_flowmon_cmd(const char *line, const char *src, char *out, uint16_t cap);

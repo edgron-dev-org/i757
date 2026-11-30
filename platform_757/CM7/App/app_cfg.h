@@ -26,6 +26,15 @@
 #define APP_ENABLE_CLOUD 1
 #endif
 
+/* ==== Feature switch: camera pointing (app_cam.c) ====
+ * 1 = the controller can aim a pan/tilt IP camera on the LAN at stored presets, on a daily
+ * schedule or on command (`cam ...`; docs/Camera_Control.md). Does nothing until a camera
+ * address is set. Set to 0 (or build with -DAPP_ENABLE_CAM=0) to leave the module out of the
+ * image entirely: no task, no `cam` command, no code. */
+#ifndef APP_ENABLE_CAM
+#define APP_ENABLE_CAM 1
+#endif
+
 /* -- Public broker: set to your cloud broker host/IP -- */
 #define CFG_MQTT_PUB_HOST   "114.23.118.29"   /* e.g. "203.0.113.10" or "mqtt.example.com" */
 #define CFG_MQTT_PUB_PORT   18884                /* mTLS port: device certificate = identity (app_certs) */

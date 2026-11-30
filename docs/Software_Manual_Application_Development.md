@@ -209,6 +209,10 @@ committed in `certs/`, and the board's identity comes from its 608A + identity p
 broker set `CFG_MQTT_PUB_HOST` (an IP literal) and put your CA certificate in `keys/ca/` next to the
 repo (overrides `certs/`; see §5.1 and `OTA_and_MQTT_User_Guide.md`).
 
+The same file has a second switch, `APP_ENABLE_CAM` (default `1`): aiming a pan/tilt camera on the
+LAN at its presets on a schedule (`cam` command, see `Camera_Control.md`). Set it to `0` if you have
+no camera: the module is left out entirely and the image is about 12 KB smaller.
+
 
 ### 4.6 Putting logic on CM4 (the real-time core)
 
@@ -638,6 +642,7 @@ Contract: `Inter_Core_RPMsg_Protocol.md` op 0x0D (task table) and op 0x0E (run-t
 | Where code goes / editing generated files | `CubeMX_Code_Boundary_Rules.md` |
 | Chip resources (memory/DMA/interrupt/pins) | `Hardware_Resource_Allocation.md` |
 | OTA usage | `OTA_and_MQTT_User_Guide.md` |
+| Aim a pan/tilt camera (ONVIF / Hikvision ISAPI) | `Camera_Control.md` |
 
 **Overall discipline**: change an interface → update its contract; new interface → write the
 contract first. If code and doc disagree, the doc wins.
