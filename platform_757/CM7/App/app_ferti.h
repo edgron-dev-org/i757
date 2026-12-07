@@ -191,7 +191,8 @@ typedef struct {
   int32_t  nr_mov[3];                /* what the tank really did over that run (x1000, + = the pump's own direction) */
   uint8_t  confirm[3];               /* the run reached the trip count while the tank held: the next shot is the confirmation */
   uint8_t  ph_alone;                 /* consecutive cycles the A/B pair was deferred so a pH shot could be judged alone */
-  struct ferti_gate { uint16_t tr, cand, n; uint8_t oor, ok_n; } g_ec, g_ph;   /* plausibility + jump gate per channel */
+  struct ferti_gate { uint16_t tr, cand, n; uint8_t oor, ok_n; uint16_t pk, tn; } g_ec, g_ph;   /* plausibility + jump gate per channel */
+  uint16_t tw_n[2]; int8_t tw_dir[2]; uint8_t tw_pump[2];   /* dosing transient window per channel (0 = EC, 1 = pH): samples left, expected direction, pump */
   uint16_t ec_raw, ph_raw; uint8_t wq_bad_n;   /* ungated readings and how many 5 s samples in a row they were unsafe to irrigate with */
   char     use_file[20];             /* 24 h usage record on littlefs */
   uint8_t  use_loaded, use_dirty; uint16_t use_wait_s;

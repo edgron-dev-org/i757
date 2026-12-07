@@ -135,6 +135,7 @@ extern lfs_t *app_lfs(void);
 #define PH_JUMP            30U      /* pH x100 per 5 s sample; a full base shot moves a whole tank ~0.2 over minutes */
 #define EC_JUMP_US         150U     /* uS per 5 s sample, or EC_JUMP_PCT of the trusted value if larger */
 #define EC_JUMP_PCT        15U
+#define DOSE_TRANS_N       120U     /* samples (600 s) after a pump stops in which a jump in its direction is the dose passing the probe, not a fault */
 #define JUMP_HOLD_N        120U     /* samples (5 s each = 600 s) a jumped value must hold before it is believed */
 #define WQ_BAD_N           12U      /* samples (60 s) the raw readings must stay unsafe before irrigation is held */
 #define USE_MAGIC          0x31455355UL   /* "USE1": 24 h usage record */
@@ -604,11 +605,21 @@ static int shot_queue(ferti_sys_t *s, uint8_t pump, uint16_t ml, const char *src
   return 0;
 }
 
+/* dosing transient window, see gate_step(): opened at shot start (a 2 ml shot is over between two 5 s
+ * samples) and kept open while the pump runs */
+static void trans_open(ferti_sys_t *s, uint8_t pump)
+{
+  uint8_t ch = (pump >= P_ACID) ? 1U : 0U;
+  s->tw_n[ch] = DOSE_TRANS_N; s->tw_dir[ch] = (pump == P_ACID) ? -1 : 1; s->tw_pump[ch] = pump;
+}
+
 static void shot_start_next(ferti_sys_t *s)
 {
+  uint8_t pump;
   taskENTER_CRITICAL();                   /* a stop/off from the command context must not land between the check and the pop */
   if ((s->run >= 0) || (s->qn == 0U)) { taskEXIT_CRITICAL(); return; }
-  s->run    = (int8_t)s->q[0].pump;
+  pump      = s->q[0].pump;
+  s->run    = (int8_t)pump;
   s->run_ms = (uint32_t)s->q[0].ml * 60000UL / s->p.mlmin[s->q[0].pump];
   {                                       /* count what was commanded (caps err on the safe side) */
     uint32_t v = (uint32_t)s->ml_h[s->hi][s->q[0].pump] + s->q[0].ml;
@@ -618,6 +629,7 @@ static void shot_start_next(ferti_sys_t *s)
   s->qn--;
   s->use_dirty = 1U;                      /* saved by chem_tick outside the critical section */
   taskEXIT_CRITICAL();
+  trans_open(s, pump);
 }
 
 static void shots_abort(ferti_sys_t *s)
@@ -1165,10 +1177,18 @@ static void sens_track(ferti_sys_t *s, uint16_t ec, uint16_t ph)
  *    `jump` of the previous one) for JUMP_HOLD_N samples = 10 min: a real step (reservoir change, probe
  *    moved) costs a 10 min pause and one discarded learning cycle.
  *  - coming back near the trusted value clears the suspicion at once.
- * The trusted value follows every accepted sample, so slow real changes (dosing, top-up, drift) pass. */
-static uint16_t gate_step(ferti_sys_t *s, struct ferti_gate *g, uint16_t x, uint16_t lo, uint16_t hi, uint16_t jump, const char *nm)
+ * The trusted value follows every accepted sample, so slow real changes (dosing, top-up, drift) pass.
+ *  - dosing transient (2026-12-07): with the dosing point close to the probe every shot passes the probe as
+ *    a slug - pH 5.6 -> 7.4 within 40 s, back inside the jump limit in a few minutes. That is the dose, not
+ *    a probe fault, and it used to journal a FAULT every shot. While a pump runs and for DOSE_TRANS_N
+ *    samples afterwards, a jump in the direction this pump pushes (`exp`) is still not used and still does
+ *    not move the trusted value, but it is no fault: no journal; the peak is journaled once when the
+ *    reading is back. A jump the other way, one that began before the shot, or one still there when the
+ *    window ends is handled as before. */
+static uint16_t gate_step(ferti_sys_t *s, struct ferti_gate *g, uint16_t x, uint16_t lo, uint16_t hi, uint16_t jump, const char *nm, int8_t exp, const char *pump)
 {
   uint16_t d, dc;
+  if ((x == (uint16_t)SENS_INVAL) || (x < lo) || (x > hi)) { g->tn = 0; }
   if (x == (uint16_t)SENS_INVAL) { g->n = 0; return (uint16_t)SENS_INVAL; }
   if ((x < lo) || (x > hi))
   {
@@ -1187,9 +1207,17 @@ static uint16_t gate_step(ferti_sys_t *s, struct ferti_gate *g, uint16_t x, uint
   if (d <= jump)
   {
     if (g->n) { ev(s, "SYSTEM", "%s %s back at %u after %us: jump ignored", s->tag, nm, (unsigned)x, (unsigned)(g->n * 5U)); }
-    g->n = 0; g->tr = x;
+    if (g->tn) { ev(s, "SYSTEM", "%s %s peaked at %u after the %s shot (was %u), back at %u after %us: dosing peak, no fault", s->tag, nm, (unsigned)g->pk, pump, (unsigned)g->tr, (unsigned)x, (unsigned)(g->tn * 5U)); }
+    g->n = 0; g->tn = 0; g->tr = x;
     return x;
   }
+  if ((exp != 0) && (g->n == 0U) && ((exp > 0) == (x > g->tr)))      /* the shot itself passing the probe */
+  {
+    if ((g->tn == 0U) || ((exp > 0) ? (x > g->pk) : (x < g->pk))) { g->pk = x; }
+    if (g->tn < 65535U) { g->tn++; }
+    return (uint16_t)SENS_INVAL;
+  }
+  g->tn = 0;
   dc = (x > g->cand) ? (uint16_t)(x - g->cand) : (uint16_t)(g->cand - x);
   if (g->n == 0U) { ev(s, "FAULT", "%s %s jumped %u -> %u between two samples: held, not used until it has stayed for %us", s->tag, nm, (unsigned)g->tr, (unsigned)x, (unsigned)(JUMP_HOLD_N * 5U)); }
   g->n = ((g->n == 0U) || (dc > jump)) ? 1U : (uint16_t)(g->n + 1U);
@@ -1218,8 +1246,10 @@ static void sens_sample(ferti_sys_t *s)
   if (!bad) { s->wq_bad_n = 0U; } else if (s->wq_bad_n < 255U) { s->wq_bad_n++; }
 
   ej = (s->g_ec.tr == (uint16_t)SENS_INVAL) ? EC_JUMP_US : (uint16_t)((uint32_t)s->g_ec.tr * EC_JUMP_PCT / 100U);
-  s->ec = gate_step(s, &s->g_ec, ec, 0U, EC_PLAUS_MAX, (ej < EC_JUMP_US) ? EC_JUMP_US : ej, "EC");
-  s->ph = gate_step(s, &s->g_ph, ph, PH_PLAUS_MIN, PH_PLAUS_MAX, PH_JUMP, "pH");
+  if (s->run >= 0) { trans_open(s, (uint8_t)s->run); }      /* a long shot keeps its window open until it stops */
+  s->ec = gate_step(s, &s->g_ec, ec, 0U, EC_PLAUS_MAX, (ej < EC_JUMP_US) ? EC_JUMP_US : ej, "EC", s->tw_n[0] ? s->tw_dir[0] : 0, pump_name(s, s->tw_pump[0]));
+  s->ph = gate_step(s, &s->g_ph, ph, PH_PLAUS_MIN, PH_PLAUS_MAX, PH_JUMP, "pH", s->tw_n[1] ? s->tw_dir[1] : 0, pump_name(s, s->tw_pump[1]));
+  for (uint8_t ch = 0U; ch < 2U; ch++) { if (s->tw_n[ch]) { s->tw_n[ch]--; } }
   sens_track(s, s->ec, s->ph);
 }
 
