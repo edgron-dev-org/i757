@@ -98,6 +98,9 @@ static const ferti_bind_t k_ferti_nft = {
   .moisture = { FERTI_AI_NA, FERTI_AI_NA, FERTI_AI_NA, FERTI_AI_NA },
   .meter = FERTI_PIN(FERTI_PT_HSDI, 0), .meter_ppl = 660U,      /* top-up water meter on HSDI0 (= app_flow_dl) */
   .flow_lock = 1U,
+  /* `dose service ph`: both pH probes go into the buffer cup, the EC probes stay in the tank. PH_EC CH_USE
+   * (0x0239) = 0x0003 (pH1 + pH2 only) keeps the pH reference connected; 0x000F = all four channels. */
+  .svc_ph = { APP_PORT_BACKPLANE, 4U, 0x0239U, 0x0003U, 0x000FU },
 };
 __attribute__((section(".axisram"), aligned(32))) static ferti_sys_t s_ferti_nft;    /* CPU-only state, off DTCM (ferti_open zeroes it) */
 
@@ -129,6 +132,7 @@ static const ferti_bind_t k_ferti_coco = {
   .moisture = { FERTI_AI_NA, FERTI_AI_NA, FERTI_AI_NA, FERTI_AI_NA },
   .meter = FERTI_PIN(FERTI_PT_HSDI, 1), .meter_ppl = 1200U,   /* inlet pulse meter on HSDI1: measured batch volume, overrun and leak guards */
   .flow_lock = 0U,
+  .svc_ph = { APP_PORT_BACKPLANE, 5U, 0x0239U, 0x0001U, 0x000FU },   /* `dose coco service ph`: only pH1 (the reservoir probe) is measured */
 };
 __attribute__((section(".axisram"), aligned(32))) static ferti_sys_t s_ferti_coco;
 

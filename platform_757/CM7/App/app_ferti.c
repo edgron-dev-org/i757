@@ -1468,6 +1468,92 @@ static void topup_poll(ferti_sys_t *s)
   }
 }
 
+/* ---- probe service (2026-12-07): calibration with the probes out of the tank ----
+ * `dose <sys> service ph|ec [min]` / `service off`. While it runs (and SVC_SETTLE_S after it) the readings are
+ * neither sampled nor acted on: no decision, no jump-gate fault, no sensor-fault timer, batch verification
+ * waits. Shots already queued finish and the volume-driven top-up feed-forward keeps working (it needs no
+ * probe). The gate keeps the value it trusted before, on purpose: a probe still in the cup when the service
+ * ends reads as a jump and stays unused, and so does a calibration that moved the reading by more than the
+ * jump limit (believed after 10 min). `service ph` also switches the binding's transmitter register
+ * (ferti_svc_t) and puts it back at the end; the service ends by itself after its time so a forgotten one
+ * cannot leave the EC channels off. */
+#define SVC_DEF_MIN        30U
+#define SVC_MAX_MIN        120U
+#define SVC_SETTLE_S       30U      /* after the register is back: EC channels and their smoothing come up again */
+#define SVC_RESUME_S       120U     /* first decision no sooner than this after sampling resumes */
+#define SVC_FAIL_N         6U       /* failed register attempts (5 s apart) before the journal says so */
+static int svc_reg_rw(const ferti_svc_t *r, uint16_t want, uint16_t *was)
+{
+  uint16_t now = 0;
+  if (app_mb_read_holding(r->port, r->addr, r->reg, 1U, &now) != 0) { return -1; }
+  if (was != NULL) { *was = now; }
+  if (now == want) { return 0; }
+  if (app_mb_write_single(r->port, r->addr, r->reg, want) != 0) { return -1; }
+  if ((app_mb_read_holding(r->port, r->addr, r->reg, 1U, &now) != 0) || (now != want)) { return -1; }
+  return 0;
+}
+static void svc_reg_poll(ferti_sys_t *s)      /* every 5 s, service task context (Modbus may block) */
+{
+  const ferti_svc_t *r = &s->b->svc_ph;
+  uint16_t was = 0;
+  if (r->addr == 0U) { s->svc_reg = 0U; return; }
+  if (!s->svc_boot)                           /* once: a restart in the middle of a service left the transmitter switched */
+  {
+    /* transmitter not answering (yet, or not fitted on this board): every 5 s for the first minute, then once a minute */
+    if ((s->svc_boot_n >= 12U) && ((++s->svc_boot_n % 12U) != 0U) && (s->svc_reg == 0U)) { return; }
+    if (app_mb_read_holding(r->port, r->addr, r->reg, 1U, &was) != 0) { if (s->svc_boot_n < 12U) { s->svc_boot_n++; } return; }
+    s->svc_boot = 1U; s->svc_saved = r->norm;
+    if ((was == r->val) && (r->val != r->norm) && (s->svc_reg == 0U))
+    { s->svc_saved = r->norm; s->svc_reg = 3U; ev(s, "SYSTEM", "%s probe transmitter found in service state (reg 0x%04X=%u) after a restart -> back to %u", s->tag, (unsigned)r->reg, (unsigned)was, (unsigned)r->norm); }
+  }
+  if (s->svc_reg == 1U)
+  {
+    if (svc_reg_rw(r, r->val, &was) == 0)
+    {
+      if (was != r->val) { s->svc_saved = was; }
+      s->svc_reg = 2U; s->svc_fail = 0U;
+      ev(s, "CONFIG", "%s service: transmitter reg 0x%04X %u -> %u", s->tag, (unsigned)r->reg, (unsigned)s->svc_saved, (unsigned)r->val);
+    }
+    else if (++s->svc_fail == SVC_FAIL_N)
+    { ev(s, "FAULT", "%s service: transmitter reg 0x%04X could not be set to %u (no answer?)", s->tag, (unsigned)r->reg, (unsigned)r->val); }
+  }
+  else if (s->svc_reg == 3U)
+  {
+    if (svc_reg_rw(r, s->svc_saved, NULL) == 0)
+    {
+      s->svc_reg = 0U; s->svc_fail = 0U;
+      ev(s, "CONFIG", "%s service: transmitter reg 0x%04X back to %u", s->tag, (unsigned)r->reg, (unsigned)s->svc_saved);
+    }
+    else if (++s->svc_fail == SVC_FAIL_N)
+    { ev(s, "FAULT", "%s service: transmitter reg 0x%04X is NOT back at %u - EC channels may be off. CHECK the module, then `mbw %u 0x%04X %u`", s->tag,
+         (unsigned)r->reg, (unsigned)s->svc_saved, (unsigned)r->addr, (unsigned)r->reg, (unsigned)s->svc_saved); }
+  }
+  if (s->svc_fail > SVC_FAIL_N) { s->svc_fail = SVC_FAIL_N + 1U; }   /* keeps trying every 5 s, journals once */
+}
+static void svc_end(ferti_sys_t *s)
+{
+  s->svc_kind = 0U; s->svc_s = 0U; s->svc_settle_s = SVC_SETTLE_S;
+  if ((s->svc_reg == 1U) || (s->svc_reg == 2U)) { s->svc_reg = (s->svc_reg == 2U) ? 3U : 0U; s->svc_fail = 0U; }
+}
+static int svc_poll(ferti_sys_t *s)           /* one call per 5 s evaluation step; 1 = do not sample */
+{
+  if (s->svc_kind != 0U)
+  {
+    if (s->svc_s > 5U) { s->svc_s = (uint16_t)(s->svc_s - 5U); }
+    else { svc_end(s); ev(s, "SYSTEM", "%s service ended (time up)", s->tag); }
+  }
+  svc_reg_poll(s);
+  if (s->svc_kind != 0U) { return 1; }
+  if (!s->svc_on) { return 0; }
+  if ((s->svc_reg == 3U) && (s->svc_fail < SVC_FAIL_N)) { return 1; }      /* register on its way back */
+  if (s->svc_settle_s > 5U) { s->svc_settle_s = (uint16_t)(s->svc_settle_s - 5U); return 1; }
+  s->svc_settle_s = 0U; s->svc_on = 0U; s->confound = 1U;
+  s->ring_i = 0U; s->ring_n = 0U; s->ec_avg = (uint16_t)SENS_INVAL; s->ph_avg = (uint16_t)SENS_INVAL;   /* the 60 s means restart from calibrated readings */
+  if (s->wait_s < SVC_RESUME_S) { s->wait_s = SVC_RESUME_S; }
+  ev(s, "SYSTEM", "%s readings in use again after service, %us grace", s->tag, (unsigned)SVC_RESUME_S);
+  return 0;
+}
+
 /* ---- chemistry tick: the app_dose.c task body, 500 ms ---- */
 static void chem_tick(ferti_sys_t *s)
 {
@@ -1486,7 +1572,8 @@ static void chem_tick(ferti_sys_t *s)
     use_poll(s);
     if (s->mode == M_AUTO) { flowlock(s); caps_release_poll(s); }
     flush_events(s);
-    if ((s->mode == M_AUTO) && !s->flowhold && (s->run < 0) && (s->qn == 0U)) { chem_eval(s); }
+    if (svc_poll(s)) { /* probes out of the tank (calibration): nothing to read */ }
+    else if ((s->mode == M_AUTO) && !s->flowhold && (s->run < 0) && (s->qn == 0U)) { chem_eval(s); }
     else if (s->mode != M_RELEASE)        /* keep status readings fresh even when not evaluating */
     {
       sens_sample(s);
@@ -1861,6 +1948,7 @@ static void tank_tick(ferti_sys_t *s)         /* 500 ms */
       break;
 
     case T_VERIFY:
+      if (s->svc_on) { s->t_ms = 0U; break; }   /* probes in service: the batch is judged once they are back */
       if (chem_in_band(s))
       {
         if (s->verify_alarmed) { s->verify_alarmed = 0U; tank_alarm(s, TAL_VERIFY, 0U, NULL); }
@@ -1948,7 +2036,7 @@ const char *ferti_hb(ferti_sys_t *s)
                  pump_name(s, (uint8_t)s->run), (unsigned long)((s->run_ms + 999U) / 1000U),
                  (unsigned long)ml_24h(s, P_A), (unsigned long)ml_24h(s, P_B), ph); }
   else
-  { n = snprintf(b, cap, "%s%s%s%s%s A%lu/B%lu/%s", mode_name(s->mode), s->flowhold ? "!flow" : "", s->caphold ? "!cap" : "", s->phhold ? "!ph" : "", s->echold ? "!ec" : "",
+  { n = snprintf(b, cap, "%s%s%s%s%s%s A%lu/B%lu/%s", mode_name(s->mode), s->svc_on ? "!cal" : "", s->flowhold ? "!flow" : "", s->caphold ? "!cap" : "", s->phhold ? "!ph" : "", s->echold ? "!ec" : "",
                  (unsigned long)ml_24h(s, P_A), (unsigned long)ml_24h(s, P_B), ph); }
   if ((s->tstate != T_NONE) && (n > 0) && ((size_t)n < cap))
   {
@@ -2071,6 +2159,39 @@ static int ferti_cmd_body(ferti_sys_t *s, const char *a, const char *src, char *
   {
     shots_abort(s); s->mode = M_RELEASE; cfg_save(s); evs("CONFIG", src, "%s released (coils to dashboard)", tag);
     s->g_ec.tr = (uint16_t)SENS_INVAL; s->g_ec.n = 0U; s->g_ph.tr = (uint16_t)SENS_INVAL; s->g_ph.n = 0U;   /* nothing is sampled while released: start the gate afresh afterwards */
+  }
+  else if (strcmp(t1, "service") == 0)        /* probes out of the tank for calibration: see svc_poll() */
+  {
+    uint8_t kind = (strcmp(t2, "ph") == 0) ? 1U : ((strcmp(t2, "ec") == 0) ? 2U : 0U);
+    if (strcmp(t2, "off") == 0)
+    {
+      if (s->svc_kind != 0U) { svc_end(s); evs("CONFIG", src, "%s service off", tag); }
+      snprintf(out, cap, "%s: service off%s", tag, s->svc_on ? ", readings in use again within a minute" : "");
+      return 1;
+    }
+    if ((kind == 0U) || ((nt >= 3) && ((v < 1UL) || (v > SVC_MAX_MIN))))
+    {
+      /* "reg:normal" is what the dashboard waits for before it saves a calibration in the transmitter */
+      static const char *const rn[4] = { "normal", "switching", "switched", "restoring" };
+      snprintf(out, cap, "%s service ph|ec [1..%u min, default %u] | service off   now: %s %umin reg:%s%s", tag, (unsigned)SVC_MAX_MIN, (unsigned)SVC_DEF_MIN,
+               (s->svc_kind == 1U) ? "ph" : ((s->svc_kind == 2U) ? "ec" : (s->svc_on ? "settling" : "off")), (unsigned)((s->svc_s + 59U) / 60U),
+               rn[s->svc_reg & 3U], (s->svc_fail >= SVC_FAIL_N) ? " FAILED" : "");
+      return 1;
+    }
+    if ((s->svc_kind == 1U) && (kind != 1U) && (s->svc_reg != 0U)) { s->svc_reg = (s->svc_reg == 2U) ? 3U : 0U; s->svc_fail = 0U; }   /* pH -> EC: the EC channels are needed */
+    if ((kind == 1U) && (s->b->svc_ph.addr != 0U) && (s->svc_reg != 2U)) { s->svc_reg = 1U; s->svc_fail = 0U; }
+    s->svc_kind = kind; s->svc_on = 1U; s->svc_settle_s = 0U;
+    s->svc_s = (uint16_t)(((nt >= 3) ? v : SVC_DEF_MIN) * 60UL);
+    evs("CONFIG", src, "%s service %s %umin: readings not used, dosing decisions paused", tag, t2, (unsigned)(s->svc_s / 60U));
+    {
+      /* "[mod <addr> ph 0x<mask>]": which transmitter and which of its pH channels this system uses - the
+       * dashboard's calibration panel reads it from here instead of knowing the site wiring */
+      int n = snprintf(out, cap, "%s: service %s for %u min%s - dosing paused; `%s service off` when the probes are back", tag, t2, (unsigned)(s->svc_s / 60U),
+                       ((kind == 1U) && (s->b->svc_ph.addr != 0U)) ? ", transmitter goes pH-only within 5 s" : "", tag);
+      if ((s->b->svc_ph.addr != 0U) && (n > 0) && ((uint16_t)n < cap))
+      { snprintf(out + n, cap - (uint16_t)n, " [mod %u ph 0x%X]", (unsigned)s->b->svc_ph.addr, (unsigned)(s->b->svc_ph.val & 0x3U)); }
+    }
+    return 1;
   }
   else if (strcmp(t1, "cal") == 0)
   {

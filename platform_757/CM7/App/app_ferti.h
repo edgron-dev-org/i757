@@ -51,6 +51,15 @@ enum {
   FERTI_KINDS
 };
 
+/* Probe service (calibration): an optional holding register on the probe transmitter that is switched while
+ * this system's pH probes sit in a buffer cup. PH_EC module: CH_USE (0x0239) = pH channels only, so the pH
+ * reference stays connected instead of being released for every EC window (the cup would float and a probe
+ * with a slow junction wanders). `val` is written on `dose <sys> service ph`, the value found before is put
+ * back when the service ends; `norm` is what goes back when a controller restart interrupted a service and
+ * the transmitter is found still switched. addr 0 = nothing to switch (the service then only pauses dosing). */
+typedef struct { uint8_t port, addr; uint16_t reg, val, norm; } ferti_svc_t;
+#define FERTI_SVC_NA     { 0U, 0U, 0U, 0U, 0U }
+
 #define FERTI_PUMPS      4U       /* a, b, acid, base (acid and base may share one physical pump) */
 #define FERTI_P_A        0U
 #define FERTI_P_B        1U
@@ -88,6 +97,7 @@ typedef struct {
   ferti_pin_t meter;           /* pulse water meter: FERTI_PT_HSDI + channel; FERTI_PIN_NA = volume comes from floats / `topup` */
   uint16_t    meter_ppl;       /* meter pulses per litre */
   uint8_t     flow_lock;       /* 1 = hold dosing while app_flowmon reports the feed supply lost (NFT) */
+  ferti_svc_t svc_ph;          /* transmitter register switched during `service ph` (FERTI_SVC_NA = none) */
 } ferti_bind_t;
 
 #define FERTI_DI_LOW       0x01U
@@ -164,6 +174,14 @@ typedef struct {
   uint32_t wait_s, bad_s;
   uint8_t  faulted, flowhold;
   uint8_t  hold; char hold_why[12];  /* hydraulics hold (fill / stir): no decisions */
+  /* probe service (`dose <sys> service ph|ec|off`): probes are out of the tank, readings are not sampled */
+  uint8_t  svc_kind;                 /* 0 none, 1 pH probes in a buffer cup, 2 EC probes in a standard */
+  uint8_t  svc_on;                   /* 1 = readings not sampled / acted on (service running, or settling after it) */
+  uint16_t svc_s, svc_settle_s;      /* seconds left of the service / of the settling time after it */
+  uint8_t  svc_reg;                  /* transmitter register: 0 normal, 1 to be switched, 2 switched, 3 to be put back */
+  uint8_t  svc_boot, svc_fail;       /* start-up check done / failed attempts in a row */
+  uint8_t  svc_boot_n;               /* start-up check: attempts so far (paces the retries) */
+  uint16_t svc_saved;                /* register value found before the switch */
   uint16_t ec, ph;
   uint16_t ec_ring[FERTI_AVG_N], ph_ring[FERTI_AVG_N]; uint8_t ring_i, ring_n;
   uint16_t ec_avg, ph_avg;
