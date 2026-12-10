@@ -279,7 +279,7 @@ PH_EC Tool is a Windows desktop program that talks to the module directly throug
 
 ### 9.2 Two Rules That Apply Everywhere
 
-1. **An edit is not written until you press Apply changes.** When you change an entry field or a drop-down, an orange dot appears beside it: edited, not yet written to the module. **Apply changes** at the bottom left of the page writes it; it takes effect at once and the dot disappears. **Discard** drops the edits. If you edit and do not press Apply, nothing has changed in the module; this is the usual reason for "I changed it and nothing happened". The calibration buttons (Capture A, Capture B, Calibrate K, Calibrate) act directly and need no Apply.
+1. **An edit is not written until you press Apply changes.** When you change an entry field or a drop-down, an orange dot appears beside it: edited, not yet written to the module. The button at the bottom left of the page turns orange and shows how many edits are waiting, for example **Apply changes (2)**. Pressing it writes them; they take effect at once and the dot disappears. **Discard** drops the edits. If you edit and do not press Apply, nothing has changed in the module; this is the usual reason for "I changed it and nothing happened". The calibration buttons (Capture A, Capture B, Calibrate K, Calibrate) act directly and need no Apply.
 2. **A value survives a power cycle only after Save to module.** Written values live in the module's working memory. While the orange text **Unsaved changes in the module** shows at the top right, press **Save to module** (the same as writing 0xA55A to 0x0200), or the values are lost at power-off.
 
 ### 9.3 Commissioning Procedure
@@ -315,7 +315,7 @@ Follow this order. It matters: the operating mode decides how the references are
 - With two electrodes used in one tank, calibrate with both in the same cup of buffer and move them together (§6.3ter). Leave the temperature probes where they will be in operation.
 - Procedure: electrode into buffer A (for example 6.86), wait for the green **Stable** on the left, select the value under **Buffer A**, press **Capture A**; rinse with clean water, go to buffer B (for example 4.00, at least 1 pH away from A), wait for Stable, press **Capture B**.
 - Check **SLOPE**: 90 to 105 % shows in green as a healthy electrode. Outside that range, suspect an expired buffer or an unrinsed electrode before the electrode itself.
-- **Stable looks at the last 15 seconds only.** That is enough in a buffer. In a weakly buffered liquid such as nutrient solution an electrode can creep by 0.01 to 0.02 pH per minute for ten minutes or more while the window keeps showing Stable. When checking a reading in such a liquid, watch it for at least 5 minutes.
+- **The stability indicator applies two checks.** The reading must not have moved by more than 0.02 pH in the last 15 seconds, and it must not have drifted over the last 2 minutes (the average of the first 20 seconds and of the last 20 seconds differ by no more than 0.02 pH). Only then does the green **Stable** show. Steady for 15 seconds but watched for less than 2 minutes shows in grey as "Steady for 15 s, checking for slow drift"; a reading that is still creeping shows in orange as "Still drifting slowly". In either of those states Capture asks for confirmation first. In a weakly buffered liquid such as nutrient solution a new electrode can creep for ten minutes or more: wait for green before trusting the reading.
 - **Check for two electrodes in one tank**: after calibrating, with both in the same cup of liquid, lift one out and watch the one that stays. A change of no more than 0.02 pH is good. A change of 0.04 pH or more means the two reference potentials differ too much (as they do when a single-junction and a double-junction electrode are mixed): the two agree in buffer but pull each other off in the real liquid. Use two electrodes of the same construction, or use one only (untick the other channel in step 1, then recalibrate the remaining one on its own).
 - **Board zero** on the right belongs to the module itself and is done at the factory: do not press it in normal use. It is needed once only if E_ZERO is 0 and was never done, as described in §6.3bis, and before the electrode calibration.
 
@@ -366,7 +366,7 @@ Follow this order. It matters: the operating mode decides how the references are
 | A temperature input shows `---` | TYPE does not match the probe or is Disabled; Apply after changing TYPE |
 | A write is refused | The value is outside the range the register accepts; the message gives the range |
 | Two pH electrodes agree in buffer but differ by 0.1 or more in the real liquid | Wait long enough first (step 3); then do the lift-one-out check to see whether the two electrodes are of different construction |
-| pH shows Stable but has moved a few minutes later | The stability check covers 15 seconds only, see step 3 |
+| The reading keeps showing Still drifting slowly | The electrode is still creeping: common in weakly buffered liquids, more so with a new electrode or one that was stored dry. Keep waiting, or soak the electrode in KCl storage solution overnight first |
 
 ## Appendix A. Probe Cross-Influence Test Report
 
