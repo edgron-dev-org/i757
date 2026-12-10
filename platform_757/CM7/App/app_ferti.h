@@ -210,6 +210,7 @@ typedef struct {
   /* hydraulics run state (stays FERTI_T_NONE without a fill binding) */
   uint8_t  tstate; uint32_t t_ms; uint8_t verify_n; uint8_t verify_alarmed;
   uint32_t fill_ms_batch, irr_ms_batch; uint16_t irr_n_batch;
+  uint32_t in_last_dl, in_ep_dl, in_quiet_s; uint8_t in_primed, in_on;   /* inlet ledger (inlet_poll): runs in every mode */
   uint8_t  irr_on; uint32_t irr_ms_left; uint32_t irr_slot_done; uint16_t irr_day;
   uint32_t since_irr_ms;             /* ms since the last irrigation stopped (runoff timer); 0xFFFFFFFF = none yet */
   uint8_t  runoff_seen, runoff_sampled, irr_since_full, full_stuck_n, clog_alarmed, fresh_alarmed, leak_alarmed, low_alarmed;
@@ -250,6 +251,7 @@ void ferti_start(void);                                  /* creates the (single)
 int  ferti_cmd(ferti_sys_t *s, const char *args, const char *src, char *out, uint16_t cap);   /* args = text after the system name */
 const char *ferti_hb(ferti_sys_t *s);                    /* heartbeat status string */
 const char *ferti_hb_more(void);                         /* ',"dose_<name>":"..."' for every instance but the first ("" when none) */
+int         ferti_inlet(uint8_t idx, const char **name, uint32_t *dl);   /* idx-th instance with an inlet pulse meter: its name and litres x10 since boot; 0 = no more */
 const char *ferti_desc_more(void);                       /* self-description point entries for every instance but the first */
 ferti_sys_t *ferti_by_name(const char *name, int len);
 ferti_sys_t *ferti_first(void);

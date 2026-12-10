@@ -1425,6 +1425,49 @@ static int32_t topup_shot(ferti_sys_t *s, int32_t ml, const char *why)
 static void topup_reset(ferti_sys_t *s)
 { s->tu_primed = 0U; s->tu_in = 0U; s->tu_owed = 0; s->tu_ep_dl = 0U; s->tu_carry = 0; s->tu_ec0 = (uint16_t)SENS_INVAL; s->tu_pred_dl = 0U; }
 
+/* Inlet ledger: every 5 s in EVERY mode, for an instance with an inlet pulse meter. topup_poll
+ * only runs in auto, so water that came in while the instance was off or held left no trace at
+ * all: on 2026-12-10 the coco line was off for 8 h for a bench session, three manual irrigations
+ * drew about 0.9 L each, the float valve replaced it with plain water and EC went 2133 -> 1620
+ * with nothing in the journal to say why. Now every fill episode outside auto is one event, and
+ * the running total is in the heartbeat and the minute log (ferti_inlet).
+ * The same episode closes the books on irrigation for a float-valve tank: what came in is what
+ * the irrigations since the last episode took out, so volume / pump seconds = the irrigation
+ * rate. Until now that rate was only learned on valve-filled batch tanks and stayed 0 here. */
+static void inlet_poll(ferti_sys_t *s)
+{
+  uint32_t dl, d;
+  if (s->b->meter.pt != FERTI_PT_HSDI) { return; }
+  dl = meter_read(s);
+  if (!s->in_primed) { s->in_primed = 1U; s->in_last_dl = dl; return; }
+  d = dl - s->in_last_dl;
+  s->in_last_dl = dl;
+  if (d != 0U) { s->in_on = 1U; s->in_ep_dl += d; s->in_quiet_s = 0U; return; }
+  if (!s->in_on) { return; }
+  s->in_quiet_s += 5U;
+  if (s->in_quiet_s < TOPUP_QUIET_S) { return; }
+  /* fill over */
+  if (!((s->mode == M_AUTO) && !s->flowhold))
+  {
+    ev(s, "SYSTEM", "%s inlet %lu.%luL while %s%s: not compensated", s->tag,
+       (unsigned long)(s->in_ep_dl / 10U), (unsigned long)(s->in_ep_dl % 10U), mode_name(s->mode), s->flowhold ? "!flow" : "");
+  }
+  if (!pin_ok(s->b->fill) && pin_ok(s->b->irr) && (s->irr_ms_batch >= 10000U) && !s->irr_on && (s->in_ep_dl <= 5000U))
+  {
+    uint16_t old = s->L.irr_mls;
+    uint32_t now = (uint32_t)((uint64_t)s->in_ep_dl * 100ULL * 1000ULL / s->irr_ms_batch);
+    if (now > 60000U) { now = 60000U; }
+    /* a float valve does not close at the same level every time: smooth (first sample seeds) */
+    s->L.irr_mls = (old == 0U) ? (uint16_t)now : (uint16_t)((int32_t)old + ((int32_t)now - (int32_t)old) * 30 / 100);
+    learn_save(s);
+    ev(s, "SYSTEM", "%s inlet %lu.%luL after %u irrigations %lus -> %lu ml/s (rate %u -> %u)", s->tag,
+       (unsigned long)(s->in_ep_dl / 10U), (unsigned long)(s->in_ep_dl % 10U), (unsigned)s->irr_n_batch,
+       (unsigned long)(s->irr_ms_batch / 1000U), (unsigned long)now, (unsigned)old, (unsigned)s->L.irr_mls);
+    s->irr_ms_batch = 0U; s->irr_n_batch = 0U;
+  }
+  s->in_on = 0U; s->in_ep_dl = 0U; s->in_quiet_s = 0U;
+}
+
 /* top-up feed-forward: every 5 s in auto mode (pumps may be running - the deficit keeps
  * accumulating while a compensation shot is still pumping and is served next). The typical fill
  * volume is LEARNED and the first drop queues a shot sized for TOPUP_PRED_PCT of it; the meter
@@ -1610,6 +1653,7 @@ static void chem_tick(ferti_sys_t *s)
     }
     if ((s->mode == M_AUTO) && !s->flowhold) { topup_poll(s); }   /* after the readings above are fresh */
     else { topup_reset(s); }              /* off/hold: water that came in then is not ours to replace */
+    inlet_poll(s);                        /* ...but it is recorded, in every mode */
   }
   if (s->mode != M_RELEASE) { s->rel_done = 0U; pump_assert(s); }
   else if (!s->rel_done)                  /* entering release: drop our coils once (a shot may have been running), then hands off */
@@ -2013,7 +2057,7 @@ static void tank_tick(ferti_sys_t *s)         /* 500 ms */
       if (pin_ok(b->di_runoff) && !s->runoff_seen)
       { tank_alarm(s, TAL_RUNOFF, 1U, "no runoff"); ev(s, "FAULT", "%s no runoff %us after irrigation: blocked line / empty tank / dead pump?", s->tag, (unsigned)p->runoff_wait_s); }
       if (pin_ok(b->ec_runoff.pin))
-      { ev(s, "SYSTEM", "%s runoff sample ec=%u ph=%u%s", s->tag, (unsigned)s->ec_runoff, (unsigned)s->ph_runoff, s->runoff_seen ? "" : " (no flow seen)"); }
+      { ev(s, "SYSTEM", "%s runoff sample ec=%u ph=%u%s", s->tag, (unsigned)s->ec_runoff, (unsigned)s->ph_runoff, (s->runoff_seen || !pin_ok(b->di_runoff)) ? "" : " (no flow seen)"); }   /* no runoff input bound: nothing to see, say nothing */
       if (full && pin_ok(b->di_full))
       {
         if ((++s->full_stuck_n >= FULL_STUCK_N) && (s->tal_pend[TAL_CLOG] == 0U) && !s->clog_alarmed)
@@ -2084,7 +2128,7 @@ const char *ferti_hb(ferti_sys_t *s)
 
 const char *ferti_hb_more(void)
 {
-  static char b[200];
+  static char b[240];
   int n = 0;
   b[0] = 0;
   for (uint8_t k = 1; k < s_n; k++)
@@ -2092,18 +2136,48 @@ const char *ferti_hb_more(void)
     int m = snprintf(b + n, sizeof(b) - (size_t)n, ",\"dose_%s\":\"%s\"", s_sys[k]->b->name, ferti_hb(s_sys[k]));
     if ((m < 0) || ((size_t)(n + m) >= sizeof b)) { break; }
     n += m;
+    if (s_sys[k]->b->meter.pt == FERTI_PT_HSDI)      /* inlet meter total, 0.1 L since boot (drops to 0 = reboot) */
+    {
+      m = snprintf(b + n, sizeof(b) - (size_t)n, ",\"in_%s\":%lu", s_sys[k]->b->name, (unsigned long)(s_sys[k]->in_primed ? s_sys[k]->in_last_dl : 0U));
+      if ((m < 0) || ((size_t)(n + m) >= sizeof b)) { b[n] = 0; break; }
+      n += m;
+    }
   }
   return b;
 }
 
+int ferti_inlet(uint8_t idx, const char **name, uint32_t *dl)
+{
+  for (uint8_t k = 1; k < s_n; k++)        /* the first instance's meter is the board's "flow" point already */
+  {
+    if (s_sys[k]->b->meter.pt != FERTI_PT_HSDI) { continue; }
+    if (idx-- == 0U)
+    {
+      if (name) { *name = s_sys[k]->b->name; }
+      if (dl)   { *dl = s_sys[k]->in_primed ? s_sys[k]->in_last_dl : 0U; }   /* the ledger's last reading: no meter access from this caller's task */
+      return 1;
+    }
+  }
+  return 0;
+}
+
 const char *ferti_desc_more(void)
 {
-  static char b[200];
+  static char b[360];
   int n = 0;
   b[0] = 0;
   for (uint8_t k = 1; k < s_n; k++)
   {
-    int m = snprintf(b + n, sizeof(b) - (size_t)n,
+    int m;
+    if (s_sys[k]->b->meter.pt == FERTI_PT_HSDI)
+    {
+      m = snprintf(b + n, sizeof(b) - (size_t)n,
+                   "{\"id\":\"dose.%s.inlet\",\"name\":\"Inlet Water %s\",\"kind\":\"num\",\"rw\":\"ro\",\"unit\":\"L\",\"scale\":0.1,\"group\":\"io\",\"f\":\"in_%s\"},",
+                   s_sys[k]->b->name, s_sys[k]->b->name, s_sys[k]->b->name);
+      if ((m < 0) || ((size_t)(n + m) >= sizeof b)) { b[n] = 0; break; }
+      n += m;
+    }
+    m = snprintf(b + n, sizeof(b) - (size_t)n,
                      "{\"id\":\"dose.%s.state\",\"name\":\"Dosing %s\",\"kind\":\"str\",\"rw\":\"ro\",\"group\":\"io\",\"f\":\"dose_%s\"},",
                      s_sys[k]->b->name, s_sys[k]->b->name, s_sys[k]->b->name);
     if ((m < 0) || ((size_t)(n + m) >= sizeof b)) { break; }

@@ -591,6 +591,9 @@ static void dl_build_header(char *out, uint16_t cap)
    * as a gutter dropping out while the others hold. */
   uint16_t n = (uint16_t)snprintf(out, cap, "ts,temp_avg,temp_min,temp_max,vent,aer,flow,g1,g2,g3,g4");
   uint8_t i, k;
+  /* in_<name> (2026-12-10): inlet meter total of each further dosing instance, 0.1 L since boot */
+  { extern int ferti_inlet(uint8_t, const char **, uint32_t *); const char *nm;
+    for (i = 0; ferti_inlet(i, &nm, NULL); i++) { n = app_sncat(out, (uint16_t)n, cap, ",in_%s", nm); } }
   for (i = 0; i < s_nslot; i++)
   {
     if (s_slot[i].type == DL_TYPE_PHEC)
@@ -723,6 +726,8 @@ static void dl_flush_row(uint32_t win_end_ts)
   { extern uint16_t app_gutter_rate_dlmin(uint8_t);   /* per-gutter feed flow, 0.1 L/min (app_user.c) */
     for (uint8_t g = 0; g < 4U; g++)
     { n = app_sncat(s_line, (uint16_t)n, sizeof s_line, ",%u", (unsigned)app_gutter_rate_dlmin(g)); } }
+  { extern int ferti_inlet(uint8_t, const char **, uint32_t *); uint32_t dl;
+    for (uint8_t q = 0; ferti_inlet(q, NULL, &dl); q++) { n = app_sncat(s_line, (uint16_t)n, sizeof s_line, ",%lu", (unsigned long)dl); } }
   for (i = 0; i < s_nslot; i++)
   {
     if (s_slot[i].type == DL_TYPE_PHEC)
