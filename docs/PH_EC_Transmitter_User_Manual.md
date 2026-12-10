@@ -176,7 +176,7 @@ Procedure: unplug the electrode, short the BNC centre to its shield (a shorting 
 
 ### 6.3ter Two pH Electrodes in One Tank (firmware ≥ v0.37)
 
-With two combination pH electrodes in the same liquid the transmitter ties both references to its reference potential (0x0230 bit 2 = 1, factory default). Lifting or removing either electrode moves the other by about 0.04 pH at that instant (the mutual loading of the two reference junctions disappears) and it then stays steady at the normal 2 s update rate. **Calibrate with both electrodes in the liquid** so that this loading offset is absorbed by the calibration. Both electrodes **must sit in the same liquid**: with one in a buffer and the other still in the tank, the two liquids are coupled through the shared reference node and the reading is off (0.2 pH measured), so move both electrodes together when calibrating. **Leave the temperature probes in the tank, not in the buffer cup**: with a shared compensation source (TSRC mean) the cup temperature replaces the tank temperature and EC is compensated with the wrong value (a 0.5–0.6 °C cup/tank difference measured as ±1.5 % on EC); the pH-side cost of leaving them in the tank is below 0.005 pH. With a single electrode simply leave the other channel unconnected.
+With two combination pH electrodes in the same liquid the transmitter ties both references to its reference potential (0x0230 bit 2 = 1, factory default). Lifting or removing either electrode moves the other by about 0.04 pH at that instant (the mutual loading of the two reference junctions disappears) and it then stays steady at the normal 2 s update rate. **Calibrate with both electrodes in the liquid** so that this loading offset is absorbed by the calibration. Both electrodes **must sit in the same liquid**: with one in a buffer and the other still in the tank, the two liquids are coupled through the shared reference node and the reading is off (0.2 pH measured), so move both electrodes together when calibrating. **Leave the temperature probes in the tank, not in the buffer cup**: with a shared compensation source (TSRC mean) the cup temperature replaces the tank temperature and EC is compensated with the wrong value (a 0.5–0.6 °C cup/tank difference measured as ±1.5 % on EC); the pH-side cost of leaving them in the tank is below 0.005 pH. With a single electrode simply leave the other channel unconnected. **Two electrodes in one tank must be of the same construction** (both single-junction or both double-junction): the reference potentials of two different constructions differ by a few millivolts, the mutual loading then reaches 0.04 to 0.08 pH and does not show in a buffer; the check is in §9.3, step 3.
 
 ### 6.3quater Channel Selection and Measurement Cycle (firmware ≥ v0.44)
 
@@ -186,7 +186,7 @@ The module is designed to measure 2 pH + 2 EC at the same time, and the four cha
 |---|---|---|
 | 0x0239 | CH_USE | Channels in use, bitmap: bit0 = pH1, bit1 = pH2, bit2 = EC1, bit3 = EC2; 1 = in use (factory 0x000F, all four) |
 | 0x023A | EC_AUTO | 1 = skip an EC channel automatically while its probe is not connected or not in liquid (factory default); 0 = measure it every cycle |
-| 0x023B | REF_HOLD | 1 = the pH reference stays connected during EC measurement; 0 = disconnected (factory default). **Only for installations where the pH and EC probes are not in the same vessel** |
+| 0x023B | REF_HOLD | 1 = the pH reference stays connected during EC measurement; 0 = disconnected (factory default). **Only for installations where the pH and EC probes are not in the same vessel**. 2 (firmware ≥ v0.45) = two independent sets: pH1 + EC1 in one liquid, pH2 + EC2 in another; while one EC channel is measured only the reference of the pH electrode in the same set is disconnected |
 | 0x023C | Status (read-only) | bit0 / bit1 = EC1 / EC2 currently skipped automatically; bit4 = the module is running the fast cycle |
 | 0x023D | CYCLE_MS | Length of the fast cycle in milliseconds, 100 to 1000 (factory 1000). Used whenever the pH reference stays connected: pH only, or REF_HOLD = 1 |
 | 0x023E | Cycle running (read-only) | Length of the cycle the module is running now, in milliseconds (2000 in the factory mode) |
@@ -263,6 +263,110 @@ Integration with any Modbus master (PLC / SCADA / gateway) takes three steps:
 3. Treat 0x7FFF as "channel invalid"; optionally poll 0x0010 for fault events.
 
 Calibration can be performed either through the registers described in this manual, or through the Edgron cloud when the module is connected to an Edgron controller.
+
+## 9. PH_EC Tool (Setup and Calibration Software)
+
+PH_EC Tool is a Windows desktop program that talks to the module directly through a USB-RS485 adapter: setup, calibration, live readings and register access, with no Modbus frames to compose. Everything it does goes through the registers of sections 4 to 7, so the same work can be done from your own master.
+
+### 9.1 What You Need and How to Connect
+
+- The program is a single file, `phec_tool.exe`. Nothing to install.
+- The module sits on an EX_BUS entry board for power, with the USB-RS485 adapter on the EX_BUS A and B terminals (`Expansion_Modules_Standalone_Quick_Start.md`).
+- **No other master on the line.** Stop the PLC, Modbus Poll or the i757 that polls this line first.
+- In the top bar choose the adapter's COM port, the baud rate (9600 as shipped) and the address (DIP switch value + 1), then press **Connect**. The second line then shows the module type, address, firmware and hardware version and uptime.
+- If you do not know the rate or the address, press **Find module**: the program tries every baud rate and addresses 1 to 16, which takes up to half a minute.
+- A module that has run in an i757 powers up at 1 M. Many USB-RS485 adapters stop at 115200, and Find module then finds nothing: use an adapter that supports 1 M. Once connected, set **Power-up baud BAUD_BOOT** on the Setup page to 9600, Apply, Save to module and power-cycle; after that any adapter works.
+
+### 9.2 Two Rules That Apply Everywhere
+
+1. **An edit is not written until you press Apply changes.** When you change an entry field or a drop-down, an orange dot appears beside it: edited, not yet written to the module. **Apply changes** at the bottom left of the page writes it; it takes effect at once and the dot disappears. **Discard** drops the edits. If you edit and do not press Apply, nothing has changed in the module; this is the usual reason for "I changed it and nothing happened". The calibration buttons (Capture A, Capture B, Calibrate K, Calibrate) act directly and need no Apply.
+2. **A value survives a power cycle only after Save to module.** Written values live in the module's working memory. While the orange text **Unsaved changes in the module** shows at the top right, press **Save to module** (the same as writing 0xA55A to 0x0200), or the values are lost at power-off.
+
+### 9.3 Commissioning Procedure
+
+Follow this order. It matters: the operating mode decides how the references are connected, and temperature is an input to both the pH and the EC calibration, so both come before calibration.
+
+**Step 0. Keep a copy.** On the Registers page press **Backup to file...** to store all current parameters in a file. Whatever goes wrong later, **Restore from file...** brings the module back to this point.
+
+**Step 1. Set the operating mode (Setup page).** Choose by how the probes are actually installed:
+
+| Installation | Channels in use | REF_HOLD |
+|---|---|---|
+| All probes in one tank or vessel | Tick the channels that have a probe | 0 - Off |
+| pH probes and EC probes in separate flow cells or vessels, connected by the liquid in the pipework | Same | 1 - Hold |
+| Two independent sets: pH1 + EC1 in one liquid, pH2 + EC2 in another (firmware ≥ v0.45) | Same | 2 - Two groups |
+| pH only | Tick pH1 and pH2 only (or one of them) | No effect |
+
+- Untick every channel that has no probe. A channel switched off shows `---`, raises no fault, takes no measurement time and no longer takes part in the reference switching.
+- The cost of a wrong REF_HOLD is in §6.3quater: Hold with the probes in one vessel makes EC read about 25 % low.
+- **Two pH electrodes in one tank must be of the same construction** (both single-junction or both double-junction). See the check at the end of step 3.
+- Press Apply changes.
+
+**Step 2. Calibrate temperature (Temperature page).**
+
+1. Set **TYPE** of each temperature input to the probe actually fitted (PT100 / PT1000 / NTC), and to Disabled where there is none. For an NTC also check R25 and B. PULLUP is the reference resistor on the board: leave it as shipped.
+2. Press Apply changes. Until TYPE is written, the input shows no reading.
+3. Decide which temperature input compensates each pH and EC channel (**TSRC** on their own pages, see §6.4). With a single water-temperature probe, point all four channels at it. Apply. **TSRC must be settled before calibrating.**
+4. Put the temperature probe and an accurate thermometer in the same cup of water, wait until the reading is steady, enter the thermometer's value in **True temperature (C)** and press **Calibrate**. Repeat for each input.
+
+**Step 3. Calibrate pH (pH calibration page).**
+
+- Soak a new, unused electrode in 3 mol/L KCl storage solution for a few hours (overnight is best) before calibrating. An electrode that has been stored dry responds slowly and its calibration cannot be trusted.
+- With two electrodes used in one tank, calibrate with both in the same cup of buffer and move them together (§6.3ter). Leave the temperature probes where they will be in operation.
+- Procedure: electrode into buffer A (for example 6.86), wait for the green **Stable** on the left, select the value under **Buffer A**, press **Capture A**; rinse with clean water, go to buffer B (for example 4.00, at least 1 pH away from A), wait for Stable, press **Capture B**.
+- Check **SLOPE**: 90 to 105 % shows in green as a healthy electrode. Outside that range, suspect an expired buffer or an unrinsed electrode before the electrode itself.
+- **Stable looks at the last 15 seconds only.** That is enough in a buffer. In a weakly buffered liquid such as nutrient solution an electrode can creep by 0.01 to 0.02 pH per minute for ten minutes or more while the window keeps showing Stable. When checking a reading in such a liquid, watch it for at least 5 minutes.
+- **Check for two electrodes in one tank**: after calibrating, with both in the same cup of liquid, lift one out and watch the one that stays. A change of no more than 0.02 pH is good. A change of 0.04 pH or more means the two reference potentials differ too much (as they do when a single-junction and a double-junction electrode are mixed): the two agree in buffer but pull each other off in the real liquid. Use two electrodes of the same construction, or use one only (untick the other channel in step 1, then recalibrate the remaining one on its own).
+- **Board zero** on the right belongs to the module itself and is done at the factory: do not press it in normal use. It is needed once only if E_ZERO is 0 and was never done, as described in §6.3bis, and before the electrode calibration.
+
+**Step 4. Calibrate EC (EC calibration page).**
+
+1. Check **TCOEF** (1.9 to 2.2 %/°C for nutrient solution) and **TSRC** first; Apply if you change them.
+2. Make sure REF_HOLD from step 1 is the value the installation will run with. EC must be calibrated with REF_HOLD as it will run.
+3. One EC probe in the calibration cup at a time, together with its temperature probe, in standard solution (1413 µS/cm recommended). The solution need not be at 25 °C.
+4. Wait for Stable, select the nominal value under **Standard solution**, press **Calibrate K**. K should land near the value on the probe's label (typically 0.9 to 1.1 for a K = 1.0 probe).
+5. Repeat for the other probe.
+
+**Step 5. Save.** Press **Save to module**; the orange text at the top right disappears.
+
+**Step 6. Verify.**
+
+- Power the module off and on, Connect again and check that every page still shows the values you set.
+- Put the probes back into buffer and standard solution once more and confirm the readings.
+- On the Live page press **Clear events** to clear the fault events collected during the work, then watch for a few minutes: no new event should appear.
+
+**Step 7. Keep a copy again.** Press **Backup to file...** on the Registers page once more. This file is the record of this probe set: if the module is ever replaced, Restore its "Probe set" into the new module and the probes need no recalibration.
+
+**Step 8. Back into service.** Press Disconnect and close the program before reconnecting your own master. If you changed the power-up baud rate for this work and your master needs another rate, change it back on the Setup page and save (not needed for an i757, which raises the module's rate by itself).
+
+### 9.4 The Pages
+
+| Page | Content |
+|---|---|
+| Live | The eight measurements, fault events, the measurement cycle running now, trend charts of the last 10 minutes; optional recording to a CSV file (one row per second) |
+| Setup | Channels in use, skipping EC with no probe, REF_HOLD, fast-cycle length, output smoothing, fault delay, power-up baud |
+| pH calibration | Two-point calibration, electrode zero and slope, compensation source, board zero |
+| EC calibration | One-point calibration, cell constant K, temperature coefficient, compensation source |
+| Temperature | Probe type per input, one-touch calibration, clear offset |
+| Registers | Every register with its decoded value; double-click a writable register to change it; Direct register access sends any FC03 / FC04 / FC06; backup and restore |
+
+**Restore from file...** asks which groups to write back: Probe set (probe types and offsets, pH zero and slope, EC K and temperature coefficient, compensation sources) and Module setup (channels in use, cycle, REF_HOLD, smoothing, fault delay). The program first lists the registers that would change, writes them after you confirm and verifies each by reading it back. The baud rate is never restored from a file. Save to module afterwards, as always.
+
+**Factory defaults** returns all configuration and calibration to the factory defaults (in working memory only; Save to module makes it permanent). Keep a copy first.
+
+### 9.5 Troubleshooting
+
+| Symptom | Cause and remedy |
+|---|---|
+| Connect reports No reply | Wrong COM port; wrong address (DIP switch value + 1); wrong baud rate; A and B swapped; module not powered; another master on the line. Run Find module |
+| Find module finds nothing either | The module is at 1 M and the adapter cannot do it, see 9.1 |
+| "Modules answered, but none is a PH_EC" | A module of another type answered; the log at the bottom lists what was found |
+| A changed setting has no effect | Apply changes was not pressed (the orange dot is still beside the field) |
+| Settings or calibration lost after power-off | Save to module was not pressed |
+| A temperature input shows `---` | TYPE does not match the probe or is Disabled; Apply after changing TYPE |
+| A write is refused | The value is outside the range the register accepts; the message gives the range |
+| Two pH electrodes agree in buffer but differ by 0.1 or more in the real liquid | Wait long enough first (step 3); then do the lift-one-out check to see whether the two electrodes are of different construction |
+| pH shows Stable but has moved a few minutes later | The stability check covers 15 seconds only, see step 3 |
 
 ## Appendix A. Probe Cross-Influence Test Report
 
